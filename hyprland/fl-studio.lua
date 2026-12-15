@@ -17,6 +17,9 @@
 --   * FL (and its splash, dialogs, plugin windows) opening on whatever workspace you're on: set
 --       FL_STUDIO_WORKSPACE = "2"        -- in hyprland.lua, before the require
 --     and FL always opens there without switching your view; its other windows follow the main window.
+--   * FL's helper programs (Plugin Manager, the plugin bridge) stealing focus for every plugin they scan, and the
+--     Plugin Manager's own hidden window showing as an empty white one.
+--   * title bars from the hyprbars plugin (Omarchy) on FL's windows, and the empty box they left under FL's dialogs.
 
 local FL = "^fl64\\.exe$"
 local MAIN_TITLE = "^(.+ - )?FL Studio( \\d+)?$"
@@ -95,6 +98,27 @@ hl.on("window.open", function(w)
       hl.dispatch(hl.dsp.window.move({ workspace = "special:fl-hidden", follow = false, window = "address:" .. o.address }))
     end
   end
+end)
+
+-- FL's helper programs have window classes of their own: the Plugin Manager (pluginmanager.exe, also what
+-- fl scan-plugins runs) and the bridge that runs plugins in a process of their own (ilbridge.exe). They activate
+-- their windows over and over (the Plugin Manager once for every plugin it scans): that must not move focus.
+local HELPERS = "^(pluginmanager|ilbridge)\\.exe$"
+rule(HELPERS, { focus_on_activate = false })
+
+-- FL draws its own title bars; a hyprbars bar (Omarchy draws one on floating windows) doubles them and, on FL's
+-- dialogs, leaves an empty box under the dialog. The rule belongs to the plugin: pcall keeps this file working on a
+-- Hyprland without hyprbars.
+pcall(rule, "^(fl64|pluginmanager|ilbridge)\\.exe$", { ["hyprbars:no_bar"] = true })
+
+-- The Plugin Manager is a Delphi program like FL: its hidden TApplication window (untitled, 640x640) is mapped as an
+-- empty white window. Park it with FL's. Only that size: its menus and hints are untitled too.
+hl.on("window.open", function(w)
+  if not w or w.class ~= "pluginmanager.exe" or not (w.title or ""):match("^%s*$") then return end
+  local s = w.size
+  if not (s and (s.x or s[1]) == 640 and (s.y or s[2]) == 640) then return end
+  hl.dispatch(hl.dsp.window.tag({ tag = "+fl-appwindow", window = "address:" .. w.address }))
+  hl.dispatch(hl.dsp.window.move({ workspace = "special:fl-hidden", follow = false, window = "address:" .. w.address }))
 end)
 
 -- Moving the main window to another workspace can drop its client fullscreen state (seen with Hyprland 0.56):
