@@ -39,6 +39,8 @@ contents:
     dst: /usr/lib/fl/fbclick.exe
   - src: desktop/fl64.exe.desktop
     dst: /usr/share/applications/fl64.exe.desktop
+  - src: desktop/fl-studio-link.desktop
+    dst: /usr/share/applications/fl-studio-link.desktop
   - src: hyprland/fl-studio.lua
     dst: /usr/share/fl-studio-linux/hyprland/fl-studio.lua
   - src: tools/extract-icon.py

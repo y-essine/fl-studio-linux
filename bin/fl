@@ -5,7 +5,11 @@
 #   fl doctor              check everything fl needs, with the fix for each problem (paste it into issues)
 #   fl setup               download the tested Wine build (first time), create/repair the Wine prefix (fonts FLEX
 #                          needs, crash capture, Edge updater off)
-#   fl asio                build and install WineASIO (low-latency audio through PipeWire), set to follow -q
+#   fl asio                build and install WineASIO (low-latency audio through PipeWire), set to follow -q,
+#                          and switch FL's audio device to it at PipeWire's sample rate
+#   fl wine-fixes [--undo] build the Wine fixes FL needs that Wine doesn't have yet (projects with many instruments
+#                          crashing on load: Wine bug 60114; sideways scroll going to the wrong panel) and swap them
+#                          into the Wine build (--undo puts Wine's own files back); needs a compiler, ~10 minutes
 #   fl [FLAGS]             launch FL Studio
 #   fl mark [NOTE]         timestamp "something just went wrong" in the running session (asks via fuzzel if no NOTE)
 #   fl hang                FL frozen? dump every FL thread's backtrace into the session (then kill it if needed)
@@ -24,6 +28,7 @@
 #   fl close-dialogs       close FL's message boxes (an invisible modal dialog blocking all clicks)
 #   fl stats               live PipeWire view (quantum, DSP load, ERR = xruns)
 #   fl kill                kill everything in the prefix and restore audio settings
+#   fl open-link URL       hand a flstudio: link (the browser's answer to "Unlock FL Studio") to FL
 #
 # FLAGS (before the command): -q FRAMES  buffer size (default 128 = 2.7 ms @ 48 kHz; FL_QUANTUM=0 leaves it alone)
 #                              --online   allow network (sign-in, updates, plugin activation); off by default
@@ -55,6 +60,11 @@ WINE_BUILD=${FL_WINE_BUILD:-$WINE_BUILDS/$WINE_NAME}
 ASIO_VERSION=1.3.0
 ASIO_URL=https://github.com/wineasio/wineasio/releases/download/v$ASIO_VERSION/wineasio-$ASIO_VERSION.tar.gz
 ASIO_SHA256=f8bf74c871233f65e5befecc7b4f2629f2566f84e951e363af0ad51eae516a4c
+# fl wine-fixes: the sources of the Wine build (Kron4ek builds Wine with every Staging patch applied)
+WINE_SRC_URL=https://dl.winehq.org/wine/source/${WINE_VERSION%%.*}.x/wine-$WINE_VERSION.tar.xz
+WINE_SRC_SHA256=b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f
+STAGING_URL=https://github.com/wine-staging/wine-staging/archive/v$WINE_VERSION.tar.gz
+STAGING_SHA256=f63aad71782cf882e50a027540049641324d789b13491b2f3191c418891d463f
 export WINEPREFIX=${FL_PREFIX:-$HOME/.local/share/wineprefixes/fl-studio}
 # err channel on, fixme spam off, every DLL load logged (tells which plugin was loading before a crash)
 export WINEDEBUG=${FL_WINEDEBUG:-fixme-all,+loaddll}
@@ -222,21 +232,155 @@ setup_asio() {
   download "$ASIO_URL" "$ASIO_SHA256" "$work/wineasio.tar.gz"
   tar -xzf "$work/wineasio.tar.gz" -C "$work"
   echo "fl: building WineASIO $ASIO_VERSION"
-  PATH="$WINE_BUILD/bin:$PATH" make -C "$work/wineasio-$ASIO_VERSION" 64 PREFIX="$WINE_BUILD" >"$work/build.log" 2>&1 \
+  # Kron4ek's winegcc links through clang with -fuse-ld=lld, and lld often isn't installed ("invalid linker name in
+  # argument '-fuse-ld=lld'"): link with gcc and binutils' ld instead, which building WineASIO needs anyway.
+  PATH="$WINE_BUILD/bin:$PATH" make -C "$work/wineasio-$ASIO_VERSION" 64 PREFIX="$WINE_BUILD" \
+    WINECC="winegcc --cc=gcc -fuse-ld=bfd" >"$work/build.log" 2>&1 \
     || { tail -20 "$work/build.log"; die "WineASIO didn't build (log: $work/build.log)"; }
   local b=$work/wineasio-$ASIO_VERSION/build64 lib=$WINE_BUILD/lib/wine
   install -m644 "$b/wineasio64.dll" "$lib/x86_64-windows/wineasio64.dll"
   install -m755 "$b/wineasio64.dll.so" "$lib/x86_64-unix/wineasio64.dll.so"
   ln -sf wineasio64.dll "$lib/x86_64-windows/wineasio.dll"; ln -sf wineasio64.dll.so "$lib/x86_64-unix/wineasio.dll.so"
   install -Dm644 "$b/wineasio64.dll" "$WINEPREFIX/drive_c/windows/system32/wineasio64.dll"
+  # FL picks 44100 Hz for a new device and then refuses WineASIO ("needed sample rate couldn't be set") when PipeWire
+  # runs at 48000; switching the rate inside FL can hang it. So set FL's device and rate here, with FL closed. FL
+  # keeps them per version ("FL Studio 26"...): every version that has run in this prefix gets them.
+  local rate keys=()
+  rate=$(pw_setting clock.rate 2>/dev/null || true); rate=${rate:-48000}
+  mapfile -t keys < <(grep -oE '^\[Software\\\\Image-Line\\\\FL Studio [^\\]+\\\\Devices\\\\Audio output\]' \
+                        "$WINEPREFIX/user.reg" 2>/dev/null | sed 's/^\[//; s/\]$//; s/\\\\/\\/g')
   WINEDEBUG=-all sbx -- sh -c '
+    rate=$1; shift
     wine regsvr32 wineasio64.dll
     for v in "Fixed buffersize:1" "Number of inputs:2" "Number of outputs:2" "Connect to hardware:1" "Autostart server:0"; do
       wine reg add "HKCU\Software\Wine\WineASIO" /v "${v%%:*}" /t REG_DWORD /d "${v##*:}" /f
     done
-    wineserver -w' 2>&1 | grep -v -E 'fixme|^$' | tr -d '\r'
+    for k in "$@"; do
+      wine reg add "HKCU\\$k" /v "Device name" /d 1WineASIO /f
+      wine reg add "HKCU\\$k" /v "Sample rate" /d "$rate" /f
+    done
+    wineserver -w' sh "$rate" "${keys[@]}" 2>&1 | grep -v -E 'fixme|^$' | tr -d '\r'
   rm -rf "$work"
-  echo "fl: WineASIO installed. In FL: Options > Audio settings > Device: WineASIO (buffer: fl -q FRAMES)"
+  if (( ${#keys[@]} )); then
+    echo "fl: WineASIO installed and selected in FL at $rate Hz (buffer: fl -q FRAMES; 256 or 512 if busy projects crackle)"
+  else
+    echo "fl: WineASIO installed. In FL: Options > Audio settings > Device: WineASIO, sample rate $rate" \
+         "(buffer: fl -q FRAMES; 256 or 512 if busy projects crackle)"
+  fi
+}
+
+# The Wine fixes fl wine-fixes builds, as patches against Wine (+ Staging).
+wine_fix_patch() {
+  case $1 in
+    session-size)
+      # Wine bug 60114: the session's shared memory holds 512 window classes; FL registers one per plugin window
+      # class, so a project with many instruments runs out ("err:class:NtUserRegisterClassExWOW Failed to get shared
+      # session object for window class", then "user_callback_handler ignoring exception c0000005") and FL hangs or
+      # crashes while it loads. Room for 32768.
+      cat <<'PATCH'
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -1401 +1401 @@
+-    size_t size = max( sizeof(*shared_session) + sizeof(object_shm_t) * 512, 0x10000 );
++    size_t size = max( sizeof(*shared_session) + sizeof(object_shm_t) * 32768, 0x10000 );
+PATCH
+      ;;
+    hwheel)
+      # Sideways scroll: wheel messages carry screen coordinates, but only WM_MOUSEWHEEL is spared the translation to
+      # client coordinates, so WM_MOUSEHWHEEL arrives with client coordinates (or as a non-client message). FL picks
+      # the panel to scroll from those coordinates: two-finger sideways scroll went to another panel, or nowhere.
+      cat <<'PATCH'
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2728 +2728 @@
+-    if (message != WM_MOUSEWHEEL)
++    if (message != WM_MOUSEWHEEL && message != WM_MOUSEHWHEEL)
+PATCH
+      ;;
+  esac
+}
+WINE_FIXES=(session-size hwheel)
+
+# build_sbx DIR CMD...: a build step: no network, an empty $HOME, the system read-only, only DIR writable
+build_sbx() {
+  local dir=$1; shift
+  bwrap --unshare-all --die-with-parent --new-session --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+        --tmpfs "$HOME" --bind "$dir" "$dir" --chdir "$dir" -- "$@"
+}
+
+# fl wine-fixes [--undo]: build wineserver and win32u.so from the Wine + Staging release the Wine build was made from,
+# with wine_fix_patch's fixes, and swap them into the build. The originals stay next to them (*.fl-orig).
+wine_fixes() {
+  local srv=$WINE_BUILD/bin/wineserver lib=$WINE_BUILD/lib/wine/x86_64-unix/win32u.so f
+  local mark=$WINE_BUILD/.fl-wine-fixes
+  if [[ -f $RUNDIR/info.json ]] && sbx_join true 2>/dev/null; then die "close FL first (or: fl kill)"; fi
+  restore() { for f in "$srv" "$lib"; do [[ -f $f.fl-orig ]] && mv -f "$f.fl-orig" "$f"; done; rm -f "$mark"; }
+  if [[ ${1:-} == --undo ]]; then
+    restore; echo "fl: Wine's own wineserver and win32u.so are back in $WINE_BUILD"; return
+  fi
+  [[ -x $srv && -f $lib ]] || die "no Wine build in $WINE_BUILD (fl setup)"
+  local v; v=$("$WINE_BUILD/bin/wine" --version 2>/dev/null || true)
+  [[ $v == "wine-$WINE_VERSION (Staging)" ]] \
+    || die "fl wine-fixes is made for the Wine build fl setup downloads (wine-$WINE_VERSION (Staging)); this one is ${v:-unknown}"
+  local c miss=()
+  for c in gcc make flex bison perl autoreconf python3 patch pkg-config; do command -v "$c" >/dev/null || miss+=("$c"); done
+  if (( ${#miss[@]} )); then
+    die "building the Wine fixes needs: ${miss[*]}. With the libraries Wine's graphics and fonts use:
+  Arch:          sudo pacman -S --needed base-devel flex bison perl autoconf python pkgconf freetype2 fontconfig vulkan-icd-loader libglvnd mesa
+  Debian/Ubuntu: sudo apt install build-essential flex bison perl autoconf python3 patch pkg-config libfreetype-dev libfontconfig-dev libvulkan-dev libegl-dev
+  Fedora:        sudo dnf install gcc make flex bison perl autoconf python3 patch pkgconf-pkg-config freetype-devel fontconfig-devel vulkan-loader-devel libglvnd-devel
+  openSUSE:      sudo zypper install gcc make flex bison perl autoconf python3 patch pkg-config freetype2-devel fontconfig-devel vulkan-devel Mesa-libEGL-devel"
+  fi
+  local work=${XDG_CACHE_HOME:-$HOME/.cache}/fl/wine-fixes
+  local src=$work/wine-$WINE_VERSION log=$work/build.log
+  rm -rf "$work"; mkdir -p "$work"
+  echo "fl: building Wine $WINE_VERSION's wineserver and win32u.so with fl's fixes (${WINE_FIXES[*]}); log: $log"
+  download "$WINE_SRC_URL" "$WINE_SRC_SHA256" "$work/wine.tar.xz"
+  download "$STAGING_URL" "$STAGING_SHA256" "$work/staging.tar.gz"
+  echo "fl: unpacking"
+  tar -xJf "$work/wine.tar.xz" -C "$work" && tar -xzf "$work/staging.tar.gz" -C "$work" || die "couldn't unpack the sources"
+  rm -f "$work/wine.tar.xz" "$work/staging.tar.gz"
+  step() {
+    local what=$1; shift
+    echo "fl: $what"
+    echo "== $what: $*" >>"$log"
+    build_sbx "$work" "$@" >>"$log" 2>&1 || { tail -25 "$log"; die "$what failed (log: $log)"; }
+  }
+  # the same source the Wine build was made from: every Staging patch (wineserver's protocol must match Wine's)
+  step "applying Wine Staging's patches" \
+    python3 "$work/wine-staging-$WINE_VERSION/staging/patchinstall.py" --destdir="$src" --all
+  for f in "${WINE_FIXES[@]}"; do
+    wine_fix_patch "$f" >"$work/$f.patch"
+    step "applying fix: $f" patch -d "$src" -p1 --forward -i "$work/$f.patch"
+  done
+  step "regenerating generated sources" sh -c 'cd "$1" && tools/make_requests && tools/make_specfiles' sh "$src"
+  # only what wineserver and win32u.so use; --with-X makes configure stop when that library's dev files are missing
+  # (a win32u.so built without them would quietly lose fonts, OpenGL or Vulkan). Kron4ek's compiler flags.
+  step "configuring" sh -c 'cd "$1" && ./configure --enable-win64 --without-mingw --without-x --without-wayland \
+      --without-oss --disable-winemenubuilder --disable-tests \
+      --with-freetype --with-fontconfig --with-opengl --with-vulkan \
+      CFLAGS="-march=x86-64 -msse3 -mfpmath=sse -O2"' sh "$src"
+  step "compiling (a few minutes)" make -C "$src" -j"$(nproc)" server/wineserver dlls/win32u/win32u.so
+  # the new win32u.so must load every library the shipped one loads (fonts, EGL, Vulkan)
+  sonames() { grep -aoE 'lib[A-Za-z0-9_+-]+\.so\.[0-9]+' "$1" | sort -u; }
+  local lost
+  lost=$(comm -23 <(sonames "$lib") <(sonames "$src/dlls/win32u/win32u.so") | tr '\n' ' ')
+  [[ -z $lost ]] || die "the new win32u.so doesn't load ${lost}(install their development files, see above; log: $log)"
+  for f in "$srv" "$lib"; do [[ -f $f.fl-orig ]] || cp -p "$f" "$f.fl-orig"; done
+  install -m755 "$src/server/wineserver" "$srv"
+  install -m755 "$src/dlls/win32u/win32u.so" "$lib"
+  # a wineserver that doesn't speak Wine's protocol says "version mismatch": check before FL finds out
+  echo "fl: checking the new files in the prefix"
+  local out
+  if ! out=$(WINEDEBUG=-all sbx -- sh -c 'wine cmd /c ver; rc=$?; wineserver -w; exit $rc' 2>&1) \
+       || [[ $out == *mismatch* || $out != *Windows* ]]; then
+    restore
+    printf '%s\n' "$out" | tail -5 >&2
+    die "Wine didn't start with the new files: Wine's own are back (log: $log)"
+  fi
+  printf '%s %s\n' "$WINE_VERSION" "${WINE_FIXES[*]}" >"$mark"
+  rm -rf "$work"
+  echo "fl: Wine fixes installed in $WINE_BUILD (${WINE_FIXES[*]}). To go back: fl wine-fixes --undo"
 }
 
 # fl doctor: check everything fl depends on, print the fix for each problem (for this distro), exit 1 on a failure.
@@ -352,6 +496,10 @@ doctor() {
   local fixes=0 f
   [[ -f $LIBDIR/noshape.so ]] && ok "noshape.so (black boxes, MIT-SHM)" || \
     warn "no $LIBDIR/noshape.so: black boxes behind dragged names; fl setup can hang on some systems" "rerun ./install.sh (needs gcc and make)"
+  if [[ -f $WINE_BUILD/.fl-wine-fixes ]]; then ok "fl's Wine fixes: $(cut -d' ' -f2- "$WINE_BUILD/.fl-wine-fixes")"
+  elif [[ -x $WINE_BUILD/bin/wine ]]; then
+    info "Wine without fl's fixes: projects with many instruments can crash on load, sideways scroll can miss (fl wine-fixes)"
+  fi
   for f in wenum wclose fbclick; do [[ -f $LIBDIR/$f.exe ]] || fixes=1; done
   (( fixes )) && info "no wenum/wclose/fbclick.exe: fl windows, close-dialogs and scan-plugins won't work (./install.sh with clang, llvm)"
 
@@ -372,6 +520,9 @@ doctor() {
     else fail "FL Studio isn't installed" "fl install ~/Downloads/flstudio_win64_*.exe"; fi
     if grep -qs 'wineasio' "$WINEPREFIX/system.reg"; then ok "WineASIO registered"
     else info "no WineASIO (optional low latency: fl asio)"; fi
+    if command -v xdg-mime >/dev/null && [[ -z $(xdg-mime query default x-scheme-handler/flstudio 2>/dev/null) ]]; then
+      info "no handler for flstudio: links: signing in (Unlock FL Studio) won't come back to FL (rerun ./install.sh)"
+    fi
   fi
   local free; free=$(df -Pk "$(dirname "$WINEPREFIX")" 2>/dev/null | awk 'NR==2 { print int($4 / 1048576) }' || true)
   [[ -n $free ]] && { (( free >= 5 )) && ok "${free} GB free for the prefix" || warn "only ${free} GB free where the prefix lives (FL + Wine take about 4 GB)"; }
@@ -471,6 +622,43 @@ registry_misses() {
   fl-reg analyze "$2" --prefix "$WINEPREFIX" --fix "$1/regfix.reg" ${3:+"$3"} | tee "$1/registry.txt"
 }
 
+# "Unlock FL Studio" (sign-in) opens a web page through winebrowser, which runs xdg-open inside the sandbox: there it
+# finds the browser's launcher script but not the browser (under /opt, ~/.local...), so nothing opens. Instead Wine's
+# browser is a script in $LIVE that writes the URL to a queue, and fl, outside the sandbox, opens http(s) links from
+# it with xdg-open while FL runs. Only with --online: offline, a page FL opens could carry data out of the sandbox.
+BROWSER_SCRIPT=$LIVE/open-url
+URL_QUEUE=$LIVE/open-url.queue
+write_browser_script() {
+  cat >"$BROWSER_SCRIPT" <<SCRIPT
+#!/bin/sh
+# Wine's web browser (HKCU\\Software\\Wine\\WineBrowser): hands the URL to fl, outside the sandbox
+printf '%s\\n' "\$1" >>"$URL_QUEUE"
+SCRIPT
+  chmod 755 "$BROWSER_SCRIPT"
+}
+# winebrowser splits Browsers at commas, then each entry like a command line: quoted, the path may hold spaces
+browser_reg_set() { grep -qsF "\"Browsers\"=\"\\\"$BROWSER_SCRIPT\\\"\"" "$WINEPREFIX/user.reg"; }
+setup_browser() {
+  write_browser_script
+  browser_reg_set && return
+  WINEDEBUG=-all sbx -- sh -c 'wine reg add "HKCU\Software\Wine\WineBrowser" /v Browsers /d "\"$1\"" /f; wineserver -w' \
+    sh "$BROWSER_SCRIPT" >/dev/null 2>&1 || echo "fl: warning: couldn't set Wine's web browser: FL's sign-in page won't open" >&2
+}
+url_relay() {
+  : >"$URL_QUEUE"
+  tail -n0 -F "$URL_QUEUE" 2>/dev/null | while IFS= read -r url; do
+    if [[ ! $url =~ ^https?://[^[:space:]]+$ ]]; then
+      echo "fl: FL asked to open something that isn't a web link, ignored: ${url:0:100}" >&2
+    elif (( ONLINE )); then
+      echo "fl: opening ${url%%\?*} in your browser" >&2
+      xdg-open "$url" >/dev/null 2>&1 &
+    else
+      echo "fl: FL wanted to open ${url%%\?*}: network is off (sign in with fl --online)" >&2
+      notify-send -a "FL Studio" "FL wanted to open a web page" "Network is off: start FL with fl --online to sign in" 2>/dev/null || true
+    fi
+  done
+}
+
 find_fl() {
   [[ -n ${FL_EXE:-} ]] && { echo "$FL_EXE"; return; }   # testing hook
   # no Image-Line folder yet: find fails, and with pipefail that would end the script silently
@@ -529,11 +717,13 @@ start_session() {
   : >"$SESSION/marks.log"
   : >"$LIVE/crash.txt"
   xrun_sampler & SAMPLER=$!
+  url_relay & RELAY=$!
 }
 
 finish_session() {
   local code=$1
   pkill -P "$SAMPLER" 2>/dev/null || true; kill "$SAMPLER" 2>/dev/null || true
+  pkill -P "$RELAY" 2>/dev/null || true; kill "$RELAY" 2>/dev/null || true
   journalctl -k --since "@$START" --no-pager -o short-precise 2>/dev/null \
     | grep -iE 'snd|hda|audio|usb|xhci|amdgpu|drm|oom|segfault|wine|watchdog|hung' | grep -v 'UFW BLOCK' >"$SESSION/kernel.log" || true
   [[ -s $LIVE/crash.txt ]] && mv "$LIVE/crash.txt" "$SESSION/crash.txt"
@@ -605,6 +795,7 @@ case "${1:-}" in
           wine reg add "HKLM\System\CurrentControlSet\Services\\$s" /v Start /t REG_DWORD /d 4 /f
       done
       wineserver -w' sh "$crash" 2>&1 | grep -v -E 'fixme|^$' | tr -d '\r'
+    setup_browser   # FL's sign-in page opens in your browser (with fl --online)
     # FLEX's engine loads C:\windows\Fonts\Arialbd.ttf and Verdana.ttf itself and crashes ("plugin could not be
     # opened") when they're missing; FL's font cache loads msgothic.ttc (sharp/flat signs, Japanese). Wine ships no
     # Microsoft fonts; free look-alikes work (Liberation = Arial metrics, a CJK .ttc has the music symbols).
@@ -686,6 +877,17 @@ case "${1:-}" in
   asio)
     [[ -f $WINEPREFIX/system.reg ]] || die "run fl setup first"
     setup_asio; exit ;;
+  wine-fixes)
+    [[ -f $WINEPREFIX/system.reg ]] || die "run fl setup first"
+    wine_fixes "${2:-}"; exit ;;
+  open-link)
+    # the browser's answer to "Unlock FL Studio" (x-scheme-handler/flstudio, see the desktop entry)
+    url=${2:-}
+    [[ $url =~ ^flstudio:[^[:space:]]+$ ]] || die "usage: fl open-link flstudio:..."
+    exe=$(find_fl); [[ -n $exe ]] || die "FL Studio isn't installed"
+    # FL is running: a second FL64.exe in its sandbox hands the link to it. Otherwise start FL with it, online.
+    if join_argv 2>/dev/null; then exec "${JOIN[@]}" wine "$exe" "$url"; fi
+    exec "$(readlink -f "${BASH_SOURCE[0]}")" --online "$url" ;;
   reg)
     shift; WINEDEBUG=-all
     sub=${1:-help}; (( $# )) && shift
@@ -801,6 +1003,7 @@ if [[ -f $RUNDIR/info.json ]] && sbx_join true 2>/dev/null; then
 fi
 
 (( REGTRACE )) && enable_regtrace
+setup_browser
 studio_on
 start_session "$exe"
 trap 'cleanup $?' EXIT

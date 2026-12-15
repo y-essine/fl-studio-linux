@@ -1,0 +1,9 @@
+[Desktop Entry]
+# Opens flstudio: links (the browser's answer to "Unlock FL Studio" when you sign in) in FL: fl open-link.
+Type=Application
+Name=FL Studio (sign-in links)
+Exec=fl open-link %u
+Icon=fl-studio
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/flstudio;
