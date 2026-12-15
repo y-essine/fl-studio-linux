@@ -17,7 +17,8 @@ below is explained in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 Works on any distro with bubblewrap: the install steps (each distro's packages, `./install.sh`, `fl setup` building
 the prefix inside the sandbox) are tested in containers on **Arch, Debian 12, Fedora 41, openSUSE Tumbleweed and
 Ubuntu 24.04**. FL Studio itself is tested daily on Arch Linux (Omarchy), Hyprland 0.56 (Wayland, FL through
-XWayland), PipeWire 1.6, kernel 7.2, Wine 11.23 staging (Kron4ek wow64 build), FL Studio 2026 (26.1.7). The `fl`
+XWayland), PipeWire 1.6, kernel 7.2, Wine 11.23 staging (Kron4ek wow64 build), FL Studio 2026 (26.1.7); users report
+26.2.1 working too (Omarchy, Hyprland 0.57). The `fl`
 launcher, fonts and registry fixes work on any desktop; the window rules are Hyprland's (PRs for other compositors
 welcome). Running it on another distro or desktop? An issue saying what worked helps the next person.
 
@@ -81,7 +82,8 @@ Your projects, samples and presets live in `~/Music/FL` (FL's Documents folder).
 | `fl --wayland` | Wine's native Wayland driver instead of XWayland (still loses FL dialogs in Wine 11) |
 | `fl doctor` | check everything fl needs (sandbox, display, Wine, prefix, fonts, audio, MIDI), with the fix for each problem for your distro |
 | `fl setup` | download the tested Wine build (first time), create or repair the prefix (fonts, crash capture, Edge updater off) |
-| `fl asio` | build WineASIO against the Wine build, install and register it, set it to follow `fl -q` |
+| `fl asio` | build WineASIO against the Wine build, install and register it, set it to follow `fl -q`, select it in FL at PipeWire's sample rate |
+| `fl wine-fixes` | build the Wine fixes FL needs that aren't in Wine yet (big projects crashing on load, sideways scroll) and swap them into the Wine build; `fl wine-fixes --undo` puts Wine's files back |
 | `fl install SETUP.exe` | run any installer (FL, VST plugins) in the prefix, then show what it wrote to the registry |
 | `fl --regtrace` | launch FL logging every registry lookup; on exit, list what plugins looked for and didn't find (also `fl --regtrace install X.exe`, `fl --regtrace wine X.exe`) |
 | `fl reg ...` | registry tools: `misses`, `find`, `import`, `mirror`, `copy-from`, `export`, `add`/`query`/`delete` ([details](#plugins-installers-and-the-registry)) |
@@ -95,6 +97,7 @@ Your projects, samples and presets live in `~/Music/FL` (FL's Documents folder).
 | `fl hang` | FL frozen: dump every FL thread's backtrace |
 | `fl stats` | live PipeWire view (quantum, DSP load, xruns) |
 | `fl kill` | kill FL and everything in its prefix, restore audio settings |
+| `fl open-link flstudio:...` | hand the browser's sign-in answer to FL (registered for `flstudio:` links by `./install.sh` and the packages) |
 
 ## Troubleshooting (symptom → fix)
 
@@ -117,7 +120,14 @@ Your projects, samples and presets live in `~/Music/FL` (FL's Documents folder).
 | **`bwrap: setting up uid map: Permission denied`** or `No permissions to create new namespace` (Ubuntu 23.10+, some hardened kernels) | unprivileged user namespaces are restricted (AppArmor's `apparmor_restrict_unprivileged_userns`, or `kernel.unprivileged_userns_clone=0`) | `fl doctor` prints the fix. Ubuntu: an AppArmor profile that lets only bubblewrap create namespaces, `/etc/apparmor.d/fl-bwrap`: `abi <abi/4.0>, include <tunables/global> profile fl-bwrap /usr/bin/bwrap flags=(unconfined) { userns, }`, loaded with `sudo apparmor_parser -r /etc/apparmor.d/fl-bwrap` (the same rule Ubuntu ships for Chrome and others; not yet tested on Ubuntu itself). Weaker, for every program: `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Last resort: `fl --no-sandbox` |
 | **App launcher does nothing** when FL is already running | second instance | `fl` focuses the running window instead (Hyprland) |
 | Error dialogs are **invisible** but FL won't take clicks (native Wayland driver) | winewayland drops some modal dialog surfaces | use the default X11 mode; `fl close-dialogs` closes stuck message boxes |
-| **Crackles / xruns** | buffer too small, CPU governor, other audio apps | `fl -q 256`, check `fl report` (xruns are logged with timestamps), `fl stats` |
+| **Crackles / xruns** | buffer too small, CPU governor, other audio apps | `fl -q 256` (busy projects on a laptop: `fl -q 512`), check `fl report` (xruns are logged with timestamps), `fl stats` |
+| FL **hangs or crashes loading a project with many instruments**; `wine.log` has `err:class:NtUserRegisterClassExWOW Failed to get shared session object for window class` (many times), then `user_callback_handler ignoring exception c0000005` | [Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114): the session's shared memory has room for 512 window classes, and FL registers one per plugin window class | `fl wine-fixes`: rebuilds `wineserver` with room for 32768 |
+| **Two-finger sideways scroll** scrolls the wrong panel, or nothing (vertical scroll works) | Wine translates the sideways-wheel message (`WM_MOUSEHWHEEL`) into window coordinates (only `WM_MOUSEWHEEL` is spared), and FL picks the panel from them | `fl wine-fixes`: rebuilds `win32u.so` with the one-line fix |
+| `fl asio` fails: **`clang: error: invalid linker name in argument '-fuse-ld=lld'`** | the Wine build's `winegcc` links with clang's `lld`, often not installed | fixed: `fl asio` links with gcc and binutils' `ld` |
+| FL **refuses WineASIO: "needed sample rate couldn't be set"** | FL picked 44100 Hz; PipeWire runs at 48000. Switching the rate inside FL can hang it | `fl asio` sets FL's device and sample rate (PipeWire's) with FL closed. By hand: `HKCU\Software\Image-Line\FL Studio 26\Devices\Audio output`, `Device name` = `1WineASIO`, `Sample rate` = `48000` |
+| **"Unlock FL Studio" / sign-in never opens a browser** | inside the sandbox `xdg-open` finds your browser's launcher script but not the browser itself | `fl --online`: Wine's browser is a script that passes the link out of the sandbox, and `fl` opens it with `xdg-open` (http(s) only, and only with `--online`). The browser's `flstudio:` answer comes back through `fl open-link` (rerun `fl setup` and `./install.sh` once if you installed fl before this) |
+| Plugin Manager **steals focus for every plugin it scans**, an **empty white 640×640 window** appears with it, **title bars** (Omarchy/hyprbars) on FL's windows or an empty box under FL's dialogs | the Plugin Manager (`pluginmanager.exe`) and the plugin bridge (`ilbridge.exe`) have classes of their own; the Plugin Manager's hidden Delphi window gets mapped; hyprbars draws a bar on floating windows | `fl-studio.lua`: `focus_on_activate = false` for both, parks the hidden window with FL's, `hyprbars:no_bar` on all three classes |
+| FL Cloud's **sound browser flickers** on every mouse move (blank with `--wayland`) | Microsoft Edge WebView2 under XWayland; `--disable-gpu` doesn't help | not fixed. A dark `WEBVIEW2_DEFAULT_BACKGROUND_COLOR` (ARGB hex) in `HKCU\Environment` makes the flash dark instead of white |
 | **Plugin scans fine but won't open**, opens with no sound / no presets / "content not found", asks for a serial again every time, or says it isn't installed | the plugin DLL reads a registry key at load time (install folder, content/samples folder, license) that its installer wrote somewhere else or never wrote | `fl --regtrace`, open the plugin, quit FL: you get the keys it looked for and a `.reg` template. See [Plugins, installers and the registry](#plugins-installers-and-the-registry) |
 | **Plugin installer "finishes" but the plugin can't find its stuff**, or the installer errors out / crashes under Wine | a 32-bit installer wrote under `Wow6432Node` (64-bit plugins don't look there), installed "for me" (HKCU) when the plugin reads HKLM, ran in another prefix (`~/.wine`), or died before writing anything | `fl install` prints the keys it wrote, with the fix (`fl reg mirror ...`). If it won't run: [extract it instead](#when-the-installer-wont-run-extract-it) |
 | A plugin crashes FL | — | `fl report` shows which DLL was loading and a winedbg backtrace (`crash.txt`) |
@@ -132,7 +142,35 @@ synchronisation; `fl` warns when it's missing.
 
 `fl asio` sets up WineASIO: it downloads WineASIO 1.3.0 (checksum-verified), builds it with the Wine build's own
 `winegcc` and headers (needs `gcc` and `make`), installs it into the Wine build and the prefix, registers it and sets
-it to *Fixed buffersize* with 2 inputs and 2 outputs. Then in FL: Options → Audio settings → Device: **WineASIO**.
+it to *Fixed buffersize* with 2 inputs and 2 outputs. If FL has run once, it also selects WineASIO in FL at
+PipeWire's sample rate (FL picks 44100 Hz and refuses WineASIO when PipeWire runs at 48000); otherwise, in FL:
+Options → Audio settings → Device: **WineASIO**, sample rate 48000. Kron4ek's `winegcc` links with clang's `lld`;
+`fl asio` links with gcc and binutils' `ld` instead, so `lld` isn't needed.
+
+## Wine fixes (`fl wine-fixes`)
+
+Two problems come from Wine itself and aren't fixed in it yet:
+
+- **Projects with many instruments hang or crash while loading** ([Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114)):
+  `wineserver` gives the session's shared memory room for 512 window classes; FL registers one per plugin window class.
+- **Two-finger sideways scroll goes to the wrong panel**: `win32u` translates `WM_MOUSEHWHEEL` into window
+  coordinates (it spares only `WM_MOUSEWHEEL`), and FL picks the panel from them.
+
+`fl wine-fixes` downloads the sources the Wine build was made from (Wine 11.23 and Wine Staging 11.23,
+checksum-verified), applies every Staging patch as Kron4ek does, then the two fixes (in `bin/fl`, `wine_fix_patch`),
+and builds only `wineserver` and `win32u.so`, offline in a bubblewrap sandbox. It checks that the new `win32u.so`
+loads the same libraries as the shipped one (fonts, EGL, Vulkan) and that Wine starts with the new files, then swaps
+them in, keeping the originals as `*.fl-orig`. `fl wine-fixes --undo` puts those back. Takes about 10 minutes; needs
+a compiler and the development files of the libraries those two files use:
+
+```sh
+sudo pacman -S --needed base-devel flex bison perl autoconf python pkgconf freetype2 fontconfig vulkan-icd-loader libglvnd mesa          # Arch
+sudo apt install build-essential flex bison perl autoconf python3 patch pkg-config libfreetype-dev libfontconfig-dev libvulkan-dev libegl-dev   # Debian/Ubuntu
+sudo dnf install gcc make flex bison perl autoconf python3 patch pkgconf-pkg-config freetype-devel fontconfig-devel vulkan-loader-devel libglvnd-devel   # Fedora
+sudo zypper install gcc make flex bison perl autoconf python3 patch pkg-config freetype2-devel fontconfig-devel vulkan-devel Mesa-libEGL-devel   # openSUSE
+```
+
+`fl doctor` says whether the fixes are in. A new Wine build (a new `fl` version) needs them built again.
 
 WineASIO talks to JACK; with PipeWire's JACK library (`pipewire-jack`, in the package lines above) no JACK server is
 needed. On Debian and Ubuntu that library isn't the default `libjack.so.0` (JACK's is): `fl` points FL at PipeWire's

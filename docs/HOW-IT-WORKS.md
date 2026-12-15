@@ -253,6 +253,45 @@ Both now join FL's sandbox with `nsenter` when FL is running (as `fl windows` al
 wineserver and PID namespace. With FL closed they start their own sandbox as before. `fl install` still uses its
 own sandbox, because it mounts the installer's folder, so it refuses to run while FL is open.
 
+## Projects with many instruments crash while loading (Wine bug 60114, `fl wine-fixes`)
+
+Since Wine 10, window classes live in a session-wide shared memory block that `wineserver` creates
+(`create_session_mapping()` in `server/mapping.c`), sized for 512 objects. FL and its plugins register a window class
+per plugin window type, so a big project runs out: `wine.log` fills with `err:class:NtUserRegisterClassExWOW Failed to
+get shared session object for window class`, then `user_callback_handler ignoring exception c0000005`, and FL hangs or
+crashes. [Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114) is still open (also in Wine's master). The
+workaround from the bug: room for 32768 objects. Only `wineserver` changes; the client side maps whatever size the
+server made.
+
+`wineserver` and the Wine libraries talk a versioned protocol, and Wine Staging's patches change it, so the server has
+to come from exactly the source the Wine build was made from: Wine 11.23 plus every Wine Staging 11.23 patch (what
+Kron4ek's `build_wine.sh` applies), configured like his build (`--enable-win64`, his compiler flags). `fl wine-fixes`
+checks the result by starting Wine with it (a mismatch says "version mismatch") before keeping it.
+
+## Two-finger sideways scroll hits the wrong panel (`fl wine-fixes`)
+
+Wheel messages carry screen coordinates in Windows. `process_mouse_message()` in `dlls/win32u/message.c` translates a
+mouse message's position into client coordinates (or turns it into a non-client message when the pointer isn't over
+the client area), sparing only `WM_MOUSEWHEEL`. So `WM_MOUSEHWHEEL` (sideways scroll, a touchpad's horizontal swipe)
+reaches FL with client coordinates, or as a bogus `WM_NCMOUSEHWHEEL`-like message, and FL, which picks the panel to
+scroll from `lParam`, scrolls another one or nothing. The fix spares `WM_MOUSEHWHEEL` too. `win32u.so` is a Unix
+library (`lib/wine/x86_64-unix/`), rebuilt from the same source as the server; `fl wine-fixes` checks that the new
+one loads the same libraries as the shipped one (FreeType, fontconfig, EGL, Vulkan: configure would silently leave
+out one whose development files are missing, which is why `fl` passes `--with-...` for each and configure stops
+instead).
+
+## Signing in: "Unlock FL Studio" opens no browser
+
+FL opens the sign-in page with `ShellExecute`, which runs `winebrowser`, which runs the first program in
+`HKCU\Software\Wine\WineBrowser\Browsers` (default `xdg-open`, ...). In the sandbox `xdg-open` finds your
+browser's launcher script, but the browser itself (under `/opt`, `~/.local`, a Flatpak) isn't there, and the
+sandbox has no session bus to ask a portal. So `Browsers` names a script in `~/.local/state/fl/live` (mounted in the
+sandbox) that appends the URL to a queue file there. `fl`, outside the sandbox, follows the queue while FL runs and
+opens `http://` and `https://` lines with `xdg-open`, only with `--online`: offline, a URL FL opens could carry data
+out of a sandbox that has no network. The browser answers with a `flstudio:` link; the `x-scheme-handler/flstudio`
+desktop entry runs `fl open-link`, which starts a second `FL64.exe` inside FL's sandbox with the link (FL hands it to
+the running instance), or starts FL online with it.
+
 ## Sandbox notes
 
 - Everything Wine runs goes through `sbx()` in `bin/fl` (bubblewrap).
