@@ -253,6 +253,67 @@ Both now join FL's sandbox with `nsenter` when FL is running (as `fl windows` al
 wineserver and PID namespace. With FL closed they start their own sandbox as before. `fl install` still uses its
 own sandbox, because it mounts the installer's folder, so it refuses to run while FL is open.
 
+## Wine bug 60114: opt-in, not reproduced (`FL_WINE_FIXES="hwheel session-size" fl wine-fixes`)
+
+Window classes, windows and message queues live in a session-wide shared memory block that `wineserver` creates
+(`create_session_mapping()` in `server/mapping.c`) with room for 512 objects. In Wine 11.23 that's only the start:
+`alloc_shared_object()` grows it (`grow_session_mapping()`), and each process maps the new part when it first needs an
+object there (`find_shared_session_block()` in `dlls/win32u/winstation.c`). [Bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114)
+(unconfirmed, no reply from Wine developers) reports FL failing to load a big project because the client couldn't
+find a class's object after the memory grew (`Failed to get shared session object for window class`, error 1411),
+and suggests starting with room for 32768 so it never has to grow. Its reporter saw the failure once and didn't
+compare with and without.
+
+Tested here with Wine 11.23's own `wineserver`: 4000 window classes, then 2500 classes with extra bytes plus a window
+each in two processes at once (10000 objects, several growths), all fine, and 61 recorded FL sessions never logged
+the error. So `fl wine-fixes` doesn't build it by default. One oddity in the client: a block is reused only when
+`block->offset < offset`, so an object starting exactly at a mapped block's offset gets a new mapping each time it's
+looked up (harmless unless it happens very often). With a log that shows `Failed to map session block` (WINEDEBUG
+`warn+win32u`) it can be looked at properly.
+
+## Two-finger sideways scroll hits the wrong panel (`fl wine-fixes`)
+
+Wheel messages carry screen coordinates in Windows. `process_mouse_message()` in `dlls/win32u/message.c` translates a
+mouse message's position into client coordinates (or turns it into a non-client message when the pointer isn't over
+the client area), sparing only `WM_MOUSEWHEEL`. So `WM_MOUSEHWHEEL` (sideways scroll, a touchpad's horizontal swipe)
+reaches FL with client coordinates, or as a bogus `WM_NCMOUSEHWHEEL`-like message, and FL, which picks the panel to
+scroll from `lParam`, scrolls another one or nothing. The fix spares `WM_MOUSEHWHEEL` too. `win32u.so` is a Unix
+library (`lib/wine/x86_64-unix/`), rebuilt from the same source as the server; `fl wine-fixes` checks that the new
+one loads the same libraries as the shipped one (FreeType, fontconfig, EGL, Vulkan: configure would silently leave
+out one whose development files are missing, which is why `fl` passes `--with-...` for each and configure stops
+instead).
+
+## Signing in: "Unlock FL Studio" opens no browser
+
+FL opens the sign-in page with `ShellExecute`, which runs `winebrowser`, which runs the first program in
+`HKCU\Software\Wine\WineBrowser\Browsers` (default `xdg-open`, ...). In the sandbox `xdg-open` finds your
+browser's launcher script, but the browser itself (under `/opt`, `~/.local`, a Flatpak) isn't there, and the
+sandbox has no session bus to ask a portal. So `Browsers` names a script in `~/.local/state/fl/live` (mounted in the
+sandbox) that appends the URL to a queue file there. `fl`, outside the sandbox, follows the queue while FL runs and
+opens `http://` and `https://` lines with `xdg-open`, only with `--online`: offline, a URL FL opens could carry data
+out of a sandbox that has no network. The browser answers with a `flstudio:` link; the `x-scheme-handler/flstudio`
+desktop entry runs `fl open-link`, which runs `wine start LINK` inside FL's sandbox: Wine looks the scheme up in the
+prefix, where FL's installer registered `"FL64.exe" "%1"` (a second FL64.exe hands the link to the running one). If FL
+isn't running, it starts FL online with the link. FL Cloud Plugins registers `fl-cloud-plugins:` the same way, so
+that scheme goes through the same command.
+
+Tested with Wine 11.23: `ShellExecute` on an `https://` URL reaches the script and the queue, and `wine start` hands a
+registered handler the whole link, `&` and all.
+
+## Plugin Manager and plugin bridge windows (Hyprland)
+
+The Plugin Manager (`pluginmanager.exe`) and the plugin bridge (`ilbridge.exe`) are separate programs with window
+classes of their own, so FL's rules didn't cover them. The Plugin Manager is a Delphi program like FL: `fl windows`
+shows its `TApplication` window (untitled, sized from the screen: 640x640 or 800x800) mapped right after the main
+window, where it took focus and showed as an empty white window. Its untitled windows get the same no-focus rule as
+FL's popups, and the first one opening within 5 s of the main window is parked on `special:fl-hidden`. Both programs
+activate their windows while scanning, so `focus_on_activate` is off for them.
+
+`hyprbars:no_bar` is a rule the hyprbars plugin registers: without the plugin loaded, Hyprland reports `unknown field
+'hyprbars:no_bar'` as a config error (`pcall` doesn't catch it, it isn't thrown). So the rule is only added when
+`hl.plugin.hyprbars` exists. Omarchy loads the plugin once a workspace floats and the plugin then reloads the config,
+so the rule appears on that pass.
+
 ## Sandbox notes
 
 - Everything Wine runs goes through `sbx()` in `bin/fl` (bubblewrap).

@@ -39,7 +39,7 @@ package() {
   install -Dm755 bin/fl bin/fl-report bin/fl-reg -t "$pkgdir/usr/bin/"
   install -Dm755 shim/noshape.so -t "$pkgdir/usr/lib/fl/"
   install -Dm644 tools/wenum.exe tools/wclose.exe tools/fbclick.exe -t "$pkgdir/usr/lib/fl/"
-  install -Dm644 desktop/fl64.exe.desktop -t "$pkgdir/usr/share/applications/"
+  install -Dm644 desktop/fl64.exe.desktop desktop/fl-studio-link.desktop -t "$pkgdir/usr/share/applications/"
   install -Dm644 hyprland/fl-studio.lua -t "$pkgdir/usr/share/$_name/hyprland/"
   install -Dm755 tools/extract-icon.py -t "$pkgdir/usr/share/$_name/"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$_name/"

@@ -7,6 +7,7 @@ post_install() {
       fl                                             or "FL Studio" in your app menu; fl --online once to sign in
     Optional:
       fl asio                                        WineASIO, low-latency audio through PipeWire (needs gcc, make)
+      fl wine-fixes                                  Wine fix for two-finger sideways scroll (builds ~6 min)
       python /usr/share/fl-studio-linux/extract-icon.py    app menu icon from your FL64.exe (python-pefile, python-pillow)
     Hyprland: cp /usr/share/fl-studio-linux/hyprland/fl-studio.lua ~/.config/hypr/
               and add require("fl-studio") to hyprland.lua

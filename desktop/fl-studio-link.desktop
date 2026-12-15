@@ -1,0 +1,10 @@
+[Desktop Entry]
+# Opens flstudio: and fl-cloud-plugins: links (the browser's answer when you sign in to FL or FL Cloud Plugins)
+# in the FL prefix: fl open-link.
+Type=Application
+Name=FL Studio (sign-in links)
+Exec=fl open-link %u
+Icon=fl-studio
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/flstudio;x-scheme-handler/fl-cloud-plugins;

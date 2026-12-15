@@ -39,6 +39,12 @@ install -Dm644 hyprland/fl-studio.lua "${XDG_DATA_HOME:-$HOME/.local/share}/fl-s
 install -Dm644 desktop/fl64.exe.desktop "$APPS/fl64.exe.desktop"
 sed -i "s|^Exec=fl$|Exec=$BIN/fl|" "$APPS/fl64.exe.desktop"
 echo "installed $APPS/fl64.exe.desktop"
+# flstudio: links (signing in to FL from the browser) go back to FL
+install -Dm644 desktop/fl-studio-link.desktop "$APPS/fl-studio-link.desktop"
+sed -i "s|^Exec=fl |Exec=$BIN/fl |" "$APPS/fl-studio-link.desktop"
+command -v update-desktop-database >/dev/null && update-desktop-database -q "$APPS" 2>/dev/null || true
+command -v xdg-mime >/dev/null && xdg-mime default fl-studio-link.desktop x-scheme-handler/flstudio x-scheme-handler/fl-cloud-plugins 2>/dev/null || true
+echo "installed $APPS/fl-studio-link.desktop (flstudio: and fl-cloud-plugins: links)"
 
 if python3 -c 'import pefile, PIL' 2>/dev/null; then
   python3 tools/extract-icon.py 2>/dev/null || echo "icon: install FL first, then run: python3 tools/extract-icon.py"
@@ -58,5 +64,6 @@ Next:
   2. fl install ~/Downloads/flstudio_win64_*.exe      (official installer from image-line.com)
   3. fl                                               (or launch "FL Studio" from your app menu)
   Optional: fl asio                                   (WineASIO: low-latency audio through PipeWire)
+            fl wine-fixes                             (Wine fix for two-finger sideways scroll; builds ~6 min)
   Hyprland: copy hyprland/fl-studio.lua to ~/.config/hypr/ and add require("fl-studio") to hyprland.lua
 MSG

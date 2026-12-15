@@ -17,6 +17,9 @@
 --   * FL (and its splash, dialogs, plugin windows) opening on whatever workspace you're on: set
 --       FL_STUDIO_WORKSPACE = "2"        -- in hyprland.lua, before the require
 --     and FL always opens there without switching your view; its other windows follow the main window.
+--   * FL's helper programs (Plugin Manager, the plugin bridge) stealing focus for every plugin they scan, and the
+--     Plugin Manager's own hidden window showing as an empty white one.
+--   * title bars from the hyprbars plugin (Omarchy) on FL's windows, and the empty box they left under FL's dialogs.
 
 local FL = "^fl64\\.exe$"
 local MAIN_TITLE = "^(.+ - )?FL Studio( \\d+)?$"
@@ -44,8 +47,9 @@ rule({ class = FL, initial_title = MAIN_TITLE }, {
 -- `float = false` elsewhere doesn't win over this, so a main window it matched came back floating every time.
 rule({ class = FL, title = "negative:" .. MAIN_TITLE }, { float = true })
 
--- Untitled windows are FL's menus, hints and drag images: plain popups that must never take focus.
-rule({ class = FL, title = "^$" }, {
+-- Untitled windows are FL's menus, hints and drag images: plain popups that must never take focus. The same for the
+-- Plugin Manager (a Delphi program too), whose hidden TApplication window took focus from it as it opened.
+rule({ class = "^(fl64|pluginmanager)\\.exe$", title = "^$" }, {
   float = true,
   no_focus = true,
   no_initial_focus = true,
@@ -94,6 +98,46 @@ hl.on("window.open", function(w)
       hl.dispatch(hl.dsp.window.tag({ tag = "+fl-appwindow", window = "address:" .. o.address }))
       hl.dispatch(hl.dsp.window.move({ workspace = "special:fl-hidden", follow = false, window = "address:" .. o.address }))
     end
+  end
+end)
+
+-- FL's helper programs have window classes of their own: the Plugin Manager (pluginmanager.exe, also what
+-- fl scan-plugins runs) and the bridge that runs plugins in a process of their own (ilbridge.exe). They activate
+-- their windows over and over (the Plugin Manager once for every plugin it scans): that must not move focus.
+local HELPERS = "^(pluginmanager|ilbridge)\\.exe$"
+rule(HELPERS, { focus_on_activate = false })
+
+-- FL draws its own title bars; a hyprbars bar (Omarchy draws one on floating windows) doubles them and, on FL's
+-- dialogs, leaves an empty box under the dialog. The rule exists only while the plugin is loaded (without it Hyprland
+-- reports "unknown field 'hyprbars:no_bar'", even inside pcall). Omarchy loads it when a workspace starts floating,
+-- and the plugin then reloads the config, so this runs again and adds the rule.
+if hl.plugin and hl.plugin.hyprbars then
+  rule("^(fl64|pluginmanager|ilbridge)\\.exe$", { ["hyprbars:no_bar"] = true })
+end
+
+-- The Plugin Manager's hidden TApplication window is mapped too, as an empty white window (untitled, screen-dependent
+-- size: 640x640, 800x800). Unlike FL's it appears just after the main window. Park the first untitled window a Plugin
+-- Manager opens within a few seconds of its main window (menus and hints come later, from clicks), or any that already
+-- exist when the main window opens.
+local plugin_managers = {}   -- pid -> { at = when its main window opened, parked = true once TApplication is }
+local function park(w)
+  hl.dispatch(hl.dsp.window.tag({ tag = "+fl-appwindow", window = "address:" .. w.address }))
+  hl.dispatch(hl.dsp.window.move({ workspace = "special:fl-hidden", follow = false, window = "address:" .. w.address }))
+end
+hl.on("window.open", function(w)
+  if not w or w.class ~= "pluginmanager.exe" then return end
+  local pm = plugin_managers[w.pid]
+  if not (w.title or ""):match("^%s*$") then
+    if pm then return end   -- a dialog
+    pm = { at = os.time() }
+    plugin_managers[w.pid] = pm
+    for _, o in ipairs(hl.get_windows()) do
+      if o.class == "pluginmanager.exe" and o.pid == w.pid and (o.title or ""):match("^%s*$") then
+        park(o); pm.parked = true
+      end
+    end
+  elseif pm and not pm.parked and os.time() - pm.at <= 5 then
+    park(w); pm.parked = true
   end
 end)
 
