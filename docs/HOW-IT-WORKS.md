@@ -289,8 +289,27 @@ sandbox has no session bus to ask a portal. So `Browsers` names a script in `~/.
 sandbox) that appends the URL to a queue file there. `fl`, outside the sandbox, follows the queue while FL runs and
 opens `http://` and `https://` lines with `xdg-open`, only with `--online`: offline, a URL FL opens could carry data
 out of a sandbox that has no network. The browser answers with a `flstudio:` link; the `x-scheme-handler/flstudio`
-desktop entry runs `fl open-link`, which starts a second `FL64.exe` inside FL's sandbox with the link (FL hands it to
-the running instance), or starts FL online with it.
+desktop entry runs `fl open-link`, which runs `wine start LINK` inside FL's sandbox: Wine looks the scheme up in the
+prefix, where FL's installer registered `"FL64.exe" "%1"` (a second FL64.exe hands the link to the running one). If FL
+isn't running, it starts FL online with the link. FL Cloud Plugins registers `fl-cloud-plugins:` the same way, so
+that scheme goes through the same command.
+
+Tested with Wine 11.23: `ShellExecute` on an `https://` URL reaches the script and the queue, and `wine start` hands a
+registered handler the whole link, `&` and all.
+
+## Plugin Manager and plugin bridge windows (Hyprland)
+
+The Plugin Manager (`pluginmanager.exe`) and the plugin bridge (`ilbridge.exe`) are separate programs with window
+classes of their own, so FL's rules didn't cover them. The Plugin Manager is a Delphi program like FL: `fl windows`
+shows its `TApplication` window (untitled, sized from the screen: 640x640 or 800x800) mapped right after the main
+window, where it took focus and showed as an empty white window. Its untitled windows get the same no-focus rule as
+FL's popups, and the first one opening within 5 s of the main window is parked on `special:fl-hidden`. Both programs
+activate their windows while scanning, so `focus_on_activate` is off for them.
+
+`hyprbars:no_bar` is a rule the hyprbars plugin registers: without the plugin loaded, Hyprland reports `unknown field
+'hyprbars:no_bar'` as a config error (`pcall` doesn't catch it, it isn't thrown). So the rule is only added when
+`hl.plugin.hyprbars` exists. Omarchy loads the plugin once a workspace floats and the plugin then reloads the config,
+so the rule appears on that pass.
 
 ## Sandbox notes
 

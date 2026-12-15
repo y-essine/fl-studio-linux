@@ -28,7 +28,7 @@
 #   fl close-dialogs       close FL's message boxes (an invisible modal dialog blocking all clicks)
 #   fl stats               live PipeWire view (quantum, DSP load, ERR = xruns)
 #   fl kill                kill everything in the prefix and restore audio settings
-#   fl open-link URL       hand a flstudio: link (the browser's answer to "Unlock FL Studio") to FL
+#   fl open-link URL       hand a flstudio: or fl-cloud-plugins: link (the browser's answer when you sign in) to FL
 #
 # FLAGS (before the command): -q FRAMES  buffer size (default 128 = 2.7 ms @ 48 kHz; FL_QUANTUM=0 leaves it alone)
 #                              --online   allow network (sign-in, updates, plugin activation); off by default
@@ -790,6 +790,10 @@ case "${1:-}" in
       wine reg add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\AeDebug" /v Auto /d 1 /f
       wine reg add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\AeDebug" /v Debugger \
         /d "cmd.exe /c winedbg --auto %ld %ld >> \"Z:$1\" 2>&1" /f
+      # FL Cloud'"'"'s sound browser (Edge WebView2) flashes on every mouse move under XWayland; make the flash dark grey
+      # instead of white (AARRGGBB; grey reads the same in RGB or BGR order). Unless you set one yourself.
+      wine reg query "HKCU\Environment" /v WEBVIEW2_DEFAULT_BACKGROUND_COLOR >/dev/null 2>&1 ||
+        wine reg add "HKCU\Environment" /v WEBVIEW2_DEFAULT_BACKGROUND_COLOR /d FF1E1E1E /f
       for s in edgeupdate edgeupdatem; do
         wine reg query "HKLM\System\CurrentControlSet\Services\\$s" >/dev/null 2>&1 &&
           wine reg add "HKLM\System\CurrentControlSet\Services\\$s" /v Start /t REG_DWORD /d 4 /f
@@ -881,13 +885,16 @@ case "${1:-}" in
     [[ -f $WINEPREFIX/system.reg ]] || die "run fl setup first"
     wine_fixes "${2:-}"; exit ;;
   open-link)
-    # the browser's answer to "Unlock FL Studio" (x-scheme-handler/flstudio, see the desktop entry)
+    # A link the browser hands back after signing in: flstudio: (FL) or fl-cloud-plugins: (FL Cloud Plugins), see
+    # desktop/fl-studio-link.desktop. Wine's start runs what the installer registered for the scheme in the prefix
+    # (HKCR\flstudio\shell\open\command = "FL64.exe" "%1": a second FL64.exe hands the link to the running one).
     url=${2:-}
-    [[ $url =~ ^flstudio:[^[:space:]]+$ ]] || die "usage: fl open-link flstudio:..."
-    exe=$(find_fl); [[ -n $exe ]] || die "FL Studio isn't installed"
-    # FL is running: a second FL64.exe in its sandbox hands the link to it. Otherwise start FL with it, online.
-    if join_argv 2>/dev/null; then exec "${JOIN[@]}" wine "$exe" "$url"; fi
-    exec "$(readlink -f "${BASH_SOURCE[0]}")" --online "$url" ;;
+    [[ $url =~ ^(flstudio|fl-cloud-plugins):[^[:space:]]+$ ]] || die "usage: fl open-link flstudio:... (or fl-cloud-plugins:...)"
+    if join_argv 2>/dev/null; then exec "${JOIN[@]}" wine start "$url"; fi
+    self=$(readlink -f "${BASH_SOURCE[0]}")
+    # FL isn't running: start it with the link (online: it's signing in), as a normal recorded session
+    [[ $url == flstudio:* ]] && exec "$self" --online "$url"
+    exec "$self" --online wine start "$url" ;;
   reg)
     shift; WINEDEBUG=-all
     sub=${1:-help}; (( $# )) && shift

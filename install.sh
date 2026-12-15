@@ -43,8 +43,8 @@ echo "installed $APPS/fl64.exe.desktop"
 install -Dm644 desktop/fl-studio-link.desktop "$APPS/fl-studio-link.desktop"
 sed -i "s|^Exec=fl |Exec=$BIN/fl |" "$APPS/fl-studio-link.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$APPS" 2>/dev/null || true
-command -v xdg-mime >/dev/null && xdg-mime default fl-studio-link.desktop x-scheme-handler/flstudio 2>/dev/null || true
-echo "installed $APPS/fl-studio-link.desktop (flstudio: links)"
+command -v xdg-mime >/dev/null && xdg-mime default fl-studio-link.desktop x-scheme-handler/flstudio x-scheme-handler/fl-cloud-plugins 2>/dev/null || true
+echo "installed $APPS/fl-studio-link.desktop (flstudio: and fl-cloud-plugins: links)"
 
 if python3 -c 'import pefile, PIL' 2>/dev/null; then
   python3 tools/extract-icon.py 2>/dev/null || echo "icon: install FL first, then run: python3 tools/extract-icon.py"
