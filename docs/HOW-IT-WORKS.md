@@ -253,20 +253,23 @@ Both now join FL's sandbox with `nsenter` when FL is running (as `fl windows` al
 wineserver and PID namespace. With FL closed they start their own sandbox as before. `fl install` still uses its
 own sandbox, because it mounts the installer's folder, so it refuses to run while FL is open.
 
-## Projects with many instruments crash while loading (Wine bug 60114, `fl wine-fixes`)
+## Wine bug 60114: opt-in, not reproduced (`FL_WINE_FIXES="hwheel session-size" fl wine-fixes`)
 
-Since Wine 10, window classes live in a session-wide shared memory block that `wineserver` creates
-(`create_session_mapping()` in `server/mapping.c`), sized for 512 objects. FL and its plugins register a window class
-per plugin window type, so a big project runs out: `wine.log` fills with `err:class:NtUserRegisterClassExWOW Failed to
-get shared session object for window class`, then `user_callback_handler ignoring exception c0000005`, and FL hangs or
-crashes. [Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114) is still open (also in Wine's master). The
-workaround from the bug: room for 32768 objects. Only `wineserver` changes; the client side maps whatever size the
-server made.
+Window classes, windows and message queues live in a session-wide shared memory block that `wineserver` creates
+(`create_session_mapping()` in `server/mapping.c`) with room for 512 objects. In Wine 11.23 that's only the start:
+`alloc_shared_object()` grows it (`grow_session_mapping()`), and each process maps the new part when it first needs an
+object there (`find_shared_session_block()` in `dlls/win32u/winstation.c`). [Bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114)
+(unconfirmed, no reply from Wine developers) reports FL failing to load a big project because the client couldn't
+find a class's object after the memory grew (`Failed to get shared session object for window class`, error 1411),
+and suggests starting with room for 32768 so it never has to grow. Its reporter saw the failure once and didn't
+compare with and without.
 
-`wineserver` and the Wine libraries talk a versioned protocol, and Wine Staging's patches change it, so the server has
-to come from exactly the source the Wine build was made from: Wine 11.23 plus every Wine Staging 11.23 patch (what
-Kron4ek's `build_wine.sh` applies), configured like his build (`--enable-win64`, his compiler flags). `fl wine-fixes`
-checks the result by starting Wine with it (a mismatch says "version mismatch") before keeping it.
+Tested here with Wine 11.23's own `wineserver`: 4000 window classes, then 2500 classes with extra bytes plus a window
+each in two processes at once (10000 objects, several growths), all fine, and 61 recorded FL sessions never logged
+the error. So `fl wine-fixes` doesn't build it by default. One oddity in the client: a block is reused only when
+`block->offset < offset`, so an object starting exactly at a mapped block's offset gets a new mapping each time it's
+looked up (harmless unless it happens very often). With a log that shows `Failed to map session block` (WINEDEBUG
+`warn+win32u`) it can be looked at properly.
 
 ## Two-finger sideways scroll hits the wrong panel (`fl wine-fixes`)
 

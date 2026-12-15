@@ -83,7 +83,7 @@ Your projects, samples and presets live in `~/Music/FL` (FL's Documents folder).
 | `fl doctor` | check everything fl needs (sandbox, display, Wine, prefix, fonts, audio, MIDI), with the fix for each problem for your distro |
 | `fl setup` | download the tested Wine build (first time), create or repair the prefix (fonts, crash capture, Edge updater off) |
 | `fl asio` | build WineASIO against the Wine build, install and register it, set it to follow `fl -q`, select it in FL at PipeWire's sample rate |
-| `fl wine-fixes` | build the Wine fixes FL needs that aren't in Wine yet (big projects crashing on load, sideways scroll) and swap them into the Wine build; `fl wine-fixes --undo` puts Wine's files back |
+| `fl wine-fixes` | build the Wine fix FL needs that isn't in Wine yet (two-finger sideways scroll) and swap it into the Wine build; `fl wine-fixes --undo` puts Wine's files back |
 | `fl install SETUP.exe` | run any installer (FL, VST plugins) in the prefix, then show what it wrote to the registry |
 | `fl --regtrace` | launch FL logging every registry lookup; on exit, list what plugins looked for and didn't find (also `fl --regtrace install X.exe`, `fl --regtrace wine X.exe`) |
 | `fl reg ...` | registry tools: `misses`, `find`, `import`, `mirror`, `copy-from`, `export`, `add`/`query`/`delete` ([details](#plugins-installers-and-the-registry)) |
@@ -121,7 +121,7 @@ Your projects, samples and presets live in `~/Music/FL` (FL's Documents folder).
 | **App launcher does nothing** when FL is already running | second instance | `fl` focuses the running window instead (Hyprland) |
 | Error dialogs are **invisible** but FL won't take clicks (native Wayland driver) | winewayland drops some modal dialog surfaces | use the default X11 mode; `fl close-dialogs` closes stuck message boxes |
 | **Crackles / xruns** | buffer too small, CPU governor, other audio apps | `fl -q 256` (busy projects on a laptop: `fl -q 512`), check `fl report` (xruns are logged with timestamps), `fl stats` |
-| FL **hangs or crashes loading a project with many instruments**; `wine.log` has `err:class:NtUserRegisterClassExWOW Failed to get shared session object for window class` (many times), then `user_callback_handler ignoring exception c0000005` | [Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114): the session's shared memory has room for 512 window classes, and FL registers one per plugin window class | `fl wine-fixes`: rebuilds `wineserver` with room for 32768 |
+| FL **hangs or crashes loading a project with many instruments**; `wine.log` has `err:class:NtUserRegisterClassExWOW Failed to get shared session object for window class` (many times), then `user_callback_handler ignoring exception c0000005` | [Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114), unconfirmed: the client doesn't find a window class's shared object after the session's shared memory has grown | not reproduced with Wine 11.23 (see [Wine fixes](#wine-fixes-fl-wine-fixes)). Seeing it? Run `FL_WINEDEBUG='fixme-all,+loaddll,warn+win32u' fl` and attach `wine.log` (look for `Failed to map session block`) to an issue. The bug's workaround: `FL_WINE_FIXES="hwheel session-size" fl wine-fixes` |
 | **Two-finger sideways scroll** scrolls the wrong panel, or nothing (vertical scroll works) | Wine translates the sideways-wheel message (`WM_MOUSEHWHEEL`) into window coordinates (only `WM_MOUSEWHEEL` is spared), and FL picks the panel from them | `fl wine-fixes`: rebuilds `win32u.so` with the one-line fix |
 | `fl asio` fails: **`clang: error: invalid linker name in argument '-fuse-ld=lld'`** | the Wine build's `winegcc` links with clang's `lld`, often not installed | fixed: `fl asio` links with gcc and binutils' `ld` |
 | FL **refuses WineASIO: "needed sample rate couldn't be set"** | FL picked 44100 Hz; PipeWire runs at 48000. Switching the rate inside FL can hang it | `fl asio` sets FL's device and sample rate (PipeWire's) with FL closed. By hand: `HKCU\Software\Image-Line\FL Studio 26\Devices\Audio output`, `Device name` = `1WineASIO`, `Sample rate` = `48000` |
@@ -149,18 +149,22 @@ Options → Audio settings → Device: **WineASIO**, sample rate 48000. Kron4ek'
 
 ## Wine fixes (`fl wine-fixes`)
 
-Two problems come from Wine itself and aren't fixed in it yet:
+**Two-finger sideways scroll goes to the wrong panel**: `win32u` translates `WM_MOUSEHWHEEL` into window
+coordinates (it spares only `WM_MOUSEWHEEL`), and FL picks the panel from them. Measured with Wine 11.23: a wheel
+event over a window's client centre arrives as `WM_MOUSEWHEEL` at screen (177,193) but `WM_MOUSEHWHEEL` at
+(156,142), the client coordinates; with the fix both say (177,193), as on Windows.
 
-- **Projects with many instruments hang or crash while loading** ([Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114)):
-  `wineserver` gives the session's shared memory room for 512 window classes; FL registers one per plugin window class.
-- **Two-finger sideways scroll goes to the wrong panel**: `win32u` translates `WM_MOUSEHWHEEL` into window
-  coordinates (it spares only `WM_MOUSEWHEEL`), and FL picks the panel from them.
+Opt-in: **[Wine bug 60114](https://bugs.winehq.org/show_bug.cgi?id=60114)** (a big FL project failing to load with
+`Failed to get shared session object for window class`). Its workaround starts `wineserver`'s session memory at room
+for 32768 objects instead of 512. Wine 11.23 grows that memory as needed: 10000 window classes and windows from two
+processes at once load fine with Wine's own `wineserver`, and the bug's reporter saw the failure once. So it's only
+built when asked for: `FL_WINE_FIXES="hwheel session-size" fl wine-fixes`.
 
 `fl wine-fixes` downloads the sources the Wine build was made from (Wine 11.23 and Wine Staging 11.23,
-checksum-verified), applies every Staging patch as Kron4ek does, then the two fixes (in `bin/fl`, `wine_fix_patch`),
+checksum-verified), applies every Staging patch as Kron4ek does, then the fixes (in `bin/fl`, `wine_fix_patch`),
 and builds only `wineserver` and `win32u.so`, offline in a bubblewrap sandbox. It checks that the new `win32u.so`
 loads the same libraries as the shipped one (fonts, EGL, Vulkan) and that Wine starts with the new files, then swaps
-them in, keeping the originals as `*.fl-orig`. `fl wine-fixes --undo` puts those back. Takes about 10 minutes; needs
+them in, keeping the originals as `*.fl-orig`. `fl wine-fixes --undo` puts those back. Takes about 6 minutes (about one of them compiling); needs
 a compiler and the development files of the libraries those two files use:
 
 ```sh

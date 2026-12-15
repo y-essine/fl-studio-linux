@@ -7,9 +7,10 @@
 #                          needs, crash capture, Edge updater off)
 #   fl asio                build and install WineASIO (low-latency audio through PipeWire), set to follow -q,
 #                          and switch FL's audio device to it at PipeWire's sample rate
-#   fl wine-fixes [--undo] build the Wine fixes FL needs that Wine doesn't have yet (projects with many instruments
-#                          crashing on load: Wine bug 60114; sideways scroll going to the wrong panel) and swap them
-#                          into the Wine build (--undo puts Wine's own files back); needs a compiler, ~10 minutes
+#   fl wine-fixes [--undo] build the Wine fix FL needs that Wine doesn't have yet (two-finger sideways scroll going
+#                          to the wrong panel) and swap it into the Wine build (--undo puts Wine's own files back);
+#                          needs a compiler, ~6 minutes. FL_WINE_FIXES="hwheel session-size" adds the Wine bug 60114
+#                          workaround (big projects failing to load; not reproduced with this Wine)
 #   fl [FLAGS]             launch FL Studio
 #   fl mark [NOTE]         timestamp "something just went wrong" in the running session (asks via fuzzel if no NOTE)
 #   fl hang                FL frozen? dump every FL thread's backtrace into the session (then kill it if needed)
@@ -251,7 +252,7 @@ setup_asio() {
                         "$WINEPREFIX/user.reg" 2>/dev/null | sed 's/^\[//; s/\]$//; s/\\\\/\\/g')
   WINEDEBUG=-all sbx -- sh -c '
     rate=$1; shift
-    wine regsvr32 wineasio64.dll
+    wine regsvr32 /s wineasio64.dll   # /s: without a console, regsvr32 says "registered" in a dialog that waits for a click
     for v in "Fixed buffersize:1" "Number of inputs:2" "Number of outputs:2" "Connect to hardware:1" "Autostart server:0"; do
       wine reg add "HKCU\Software\Wine\WineASIO" /v "${v%%:*}" /t REG_DWORD /d "${v##*:}" /f
     done
@@ -273,10 +274,11 @@ setup_asio() {
 wine_fix_patch() {
   case $1 in
     session-size)
-      # Wine bug 60114: the session's shared memory holds 512 window classes; FL registers one per plugin window
-      # class, so a project with many instruments runs out ("err:class:NtUserRegisterClassExWOW Failed to get shared
-      # session object for window class", then "user_callback_handler ignoring exception c0000005") and FL hangs or
-      # crashes while it loads. Room for 32768.
+      # Opt-in (FL_WINE_FIXES="hwheel session-size"). Wine bug 60114, reported with FL: a big project failed to load
+      # with "err:class:NtUserRegisterClassExWOW Failed to get shared session object for window class". The
+      # workaround from the bug starts the session's shared memory at room for 32768 objects instead of 512. Not
+      # reproduced with 11.23, which grows that memory as needed (10000 classes and windows from two processes load
+      # fine), and the bug's reporter saw the failure once; so it isn't built unless asked for.
       cat <<'PATCH'
 --- a/server/mapping.c
 +++ b/server/mapping.c
@@ -299,7 +301,15 @@ PATCH
       ;;
   esac
 }
-WINE_FIXES=(session-size hwheel)
+# FL_WINE_FIXES picks the fixes (default: hwheel); session-size is opt-in, see above
+read -ra WINE_FIXES <<<"${FL_WINE_FIXES:-hwheel}"
+# the file each fix changes: its path in Wine's build tree, then in the Wine build fl runs
+wine_fix_file() {
+  case $1 in
+    session-size) echo "server/wineserver bin/wineserver" ;;
+    hwheel) echo "dlls/win32u/win32u.so lib/wine/x86_64-unix/win32u.so" ;;
+  esac
+}
 
 # build_sbx DIR CMD...: a build step: no network, an empty $HOME, the system read-only, only DIR writable
 build_sbx() {
@@ -319,6 +329,9 @@ wine_fixes() {
     restore; echo "fl: Wine's own wineserver and win32u.so are back in $WINE_BUILD"; return
   fi
   [[ -x $srv && -f $lib ]] || die "no Wine build in $WINE_BUILD (fl setup)"
+  for f in "${WINE_FIXES[@]}"; do
+    [[ $(wine_fix_patch "$f") ]] || die "no such Wine fix: $f (FL_WINE_FIXES can name: hwheel session-size)"
+  done
   local v; v=$("$WINE_BUILD/bin/wine" --version 2>/dev/null || true)
   [[ $v == "wine-$WINE_VERSION (Staging)" ]] \
     || die "fl wine-fixes is made for the Wine build fl setup downloads (wine-$WINE_VERSION (Staging)); this one is ${v:-unknown}"
@@ -331,15 +344,17 @@ wine_fixes() {
   Fedora:        sudo dnf install gcc make flex bison perl autoconf python3 patch pkgconf-pkg-config freetype-devel fontconfig-devel vulkan-loader-devel libglvnd-devel
   openSUSE:      sudo zypper install gcc make flex bison perl autoconf python3 patch pkg-config freetype2-devel fontconfig-devel vulkan-devel Mesa-libEGL-devel"
   fi
-  local work=${XDG_CACHE_HOME:-$HOME/.cache}/fl/wine-fixes
+  # the sources stay in the cache until a build succeeds: a second try doesn't download them again
+  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/fl
+  local work=$cache/wine-fixes wine_tar=$cache/wine-$WINE_VERSION.tar.xz staging_tar=$cache/wine-staging-$WINE_VERSION.tar.gz
   local src=$work/wine-$WINE_VERSION log=$work/build.log
   rm -rf "$work"; mkdir -p "$work"
   echo "fl: building Wine $WINE_VERSION's wineserver and win32u.so with fl's fixes (${WINE_FIXES[*]}); log: $log"
-  download "$WINE_SRC_URL" "$WINE_SRC_SHA256" "$work/wine.tar.xz"
-  download "$STAGING_URL" "$STAGING_SHA256" "$work/staging.tar.gz"
+  fetch_src() { [[ -f $3 ]] && echo "$2  $3" | sha256sum -c --quiet - >/dev/null 2>&1 && return; download "$@"; }
+  fetch_src "$WINE_SRC_URL" "$WINE_SRC_SHA256" "$wine_tar"
+  fetch_src "$STAGING_URL" "$STAGING_SHA256" "$staging_tar"
   echo "fl: unpacking"
-  tar -xJf "$work/wine.tar.xz" -C "$work" && tar -xzf "$work/staging.tar.gz" -C "$work" || die "couldn't unpack the sources"
-  rm -f "$work/wine.tar.xz" "$work/staging.tar.gz"
+  tar -xJf "$wine_tar" -C "$work" && tar -xzf "$staging_tar" -C "$work" || die "couldn't unpack the sources"
   step() {
     local what=$1; shift
     echo "fl: $what"
@@ -360,15 +375,27 @@ wine_fixes() {
       --without-oss --disable-winemenubuilder --disable-tests \
       --with-freetype --with-fontconfig --with-opengl --with-vulkan \
       CFLAGS="-march=x86-64 -msse3 -mfpmath=sse -O2"' sh "$src"
-  step "compiling (a few minutes)" make -C "$src" -j"$(nproc)" server/wineserver dlls/win32u/win32u.so
-  # the new win32u.so must load every library the shipped one loads (fonts, EGL, Vulkan)
-  sonames() { grep -aoE 'lib[A-Za-z0-9_+-]+\.so\.[0-9]+' "$1" | sort -u; }
-  local lost
-  lost=$(comm -23 <(sonames "$lib") <(sonames "$src/dlls/win32u/win32u.so") | tr '\n' ' ')
-  [[ -z $lost ]] || die "the new win32u.so doesn't load ${lost}(install their development files, see above; log: $log)"
-  for f in "$srv" "$lib"; do [[ -f $f.fl-orig ]] || cp -p "$f" "$f.fl-orig"; done
-  install -m755 "$src/server/wineserver" "$srv"
-  install -m755 "$src/dlls/win32u/win32u.so" "$lib"
+  # only the files the chosen fixes change: the rest of the Wine build stays Kron4ek's
+  local built=() dest=() pair
+  for f in "${WINE_FIXES[@]}"; do
+    read -ra pair <<<"$(wine_fix_file "$f")"
+    [[ " ${built[*]} " == *" ${pair[0]} "* ]] && continue
+    built+=("${pair[0]}"); dest+=("$WINE_BUILD/${pair[1]}")
+  done
+  step "compiling ${built[*]##*/} (a few minutes)" make -C "$src" -j"$(nproc)" "${built[@]}"
+  # the new win32u.so must load every library the shipped one loads (FreeType, fontconfig, EGL, Vulkan). Not glibc's
+  # own: Kron4ek builds on an older glibc that still had libdl and libpthread apart; newer ones have them in libc.
+  sonames() { grep -aoE 'lib[A-Za-z0-9_+-]+\.so\.[0-9]+' "$1" | grep -vE '^lib(c|m|dl|pthread|rt|util|resolv)\.so' | sort -u; }
+  local lost i
+  if [[ " ${built[*]} " == *" dlls/win32u/win32u.so "* ]]; then
+    lost=$(comm -23 <(sonames "$lib") <(sonames "$src/dlls/win32u/win32u.so") | tr '\n' ' ')
+    [[ -z $lost ]] || die "the new win32u.so doesn't load ${lost}(install their development files, see above; log: $log)"
+  fi
+  restore   # Wine's own files first: a fix left out this time (FL_WINE_FIXES) is undone
+  for i in "${!built[@]}"; do
+    cp -p "${dest[$i]}" "${dest[$i]}.fl-orig"
+    install -m755 "$src/${built[$i]}" "${dest[$i]}"
+  done
   # a wineserver that doesn't speak Wine's protocol says "version mismatch": check before FL finds out
   echo "fl: checking the new files in the prefix"
   local out
@@ -379,7 +406,7 @@ wine_fixes() {
     die "Wine didn't start with the new files: Wine's own are back (log: $log)"
   fi
   printf '%s %s\n' "$WINE_VERSION" "${WINE_FIXES[*]}" >"$mark"
-  rm -rf "$work"
+  rm -rf "$work" "$wine_tar" "$staging_tar"
   echo "fl: Wine fixes installed in $WINE_BUILD (${WINE_FIXES[*]}). To go back: fl wine-fixes --undo"
 }
 
@@ -498,7 +525,7 @@ doctor() {
     warn "no $LIBDIR/noshape.so: black boxes behind dragged names; fl setup can hang on some systems" "rerun ./install.sh (needs gcc and make)"
   if [[ -f $WINE_BUILD/.fl-wine-fixes ]]; then ok "fl's Wine fixes: $(cut -d' ' -f2- "$WINE_BUILD/.fl-wine-fixes")"
   elif [[ -x $WINE_BUILD/bin/wine ]]; then
-    info "Wine without fl's fixes: projects with many instruments can crash on load, sideways scroll can miss (fl wine-fixes)"
+    info "Wine without fl's fix: two-finger sideways scroll can go to the wrong panel (fl wine-fixes)"
   fi
   for f in wenum wclose fbclick; do [[ -f $LIBDIR/$f.exe ]] || fixes=1; done
   (( fixes )) && info "no wenum/wclose/fbclick.exe: fl windows, close-dialogs and scan-plugins won't work (./install.sh with clang, llvm)"

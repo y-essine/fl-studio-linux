@@ -64,6 +64,6 @@ Next:
   2. fl install ~/Downloads/flstudio_win64_*.exe      (official installer from image-line.com)
   3. fl                                               (or launch "FL Studio" from your app menu)
   Optional: fl asio                                   (WineASIO: low-latency audio through PipeWire)
-            fl wine-fixes                             (big projects crashing on load, sideways scroll; builds ~10 min)
+            fl wine-fixes                             (Wine fix for two-finger sideways scroll; builds ~6 min)
   Hyprland: copy hyprland/fl-studio.lua to ~/.config/hypr/ and add require("fl-studio") to hyprland.lua
 MSG
